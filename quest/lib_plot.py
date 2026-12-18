@@ -7,10 +7,12 @@ from astropy.io import fits
 import photutils as photutils
 from photutils import aperture
 from astropy.wcs import WCS, FITSFixedWarning
+from astropy.wcs.utils import wcs_to_celestial_frame
 from astropy.coordinates import SkyCoord, Angle, CartesianRepresentation, ICRS, FK5
 from astropy.nddata import utils as nddata_utils
 from reproject import reproject_interp
 import reproject.mosaicking as mosaicking
+from shapely.geometry import Point, Polygon
 from astropy.stats import sigma_clip, sigma_clipped_stats, SigmaClip
 import astropy.units as u
 from astropy.visualization import wcsaxes as wcsaxes
@@ -83,7 +85,9 @@ def overlay_aperture(ax: wcsaxes.WCSAxes, ap_pos: SkyCoord, ap_diameter: u.Quant
 def plot_overlays(phot: PhotometryTool, save_path: str=None, stamp_radius: u.Quantity=15*u.arcsec,
                   optical_bands: list[str]=['g', 'r', 'i', 'z'], ir_bands: list[str]=['J', 'H', 'K', 'Ks'],
                   ignore_negative: bool=False,
-                  ignored_filepaths: set[str]=set(), **kwargs):
+                  ignored_filepaths: set[str]=set(),
+                  image_centre: SkyCoord=None,
+                  **kwargs):
     """
     Creates optical/IR stacks and overlays radio continuum contours.
     
@@ -110,11 +114,13 @@ def plot_overlays(phot: PhotometryTool, save_path: str=None, stamp_radius: u.Qua
 
     if optical_hdus:
         _generate_stack_and_plot(se=phot.source, hdus=optical_hdus, stack_name=available_optical_bands,
-                                 title_prefix="Optical", save_path=save_path, cutout_size=stamp_radius*2,
+                                 title_prefix="Optical", image_centre=image_centre, save_path=save_path,
+                                 cutout_size=stamp_radius*2,
                                  ignored_filepaths=ignored_filepaths, **kwargs)
     if ir_hdus:
         _generate_stack_and_plot(se=phot.source, hdus=ir_hdus, stack_name=available_ir_bands,
-                                 title_prefix="IR", save_path=save_path, cutout_size=stamp_radius*2,
+                                 title_prefix="IR", image_centre=image_centre, save_path=save_path,
+                                 cutout_size=stamp_radius*2,
                                  ignored_filepaths=ignored_filepaths, **kwargs)
     print("-" * 30)
 
@@ -142,12 +148,14 @@ def _get_hdus_for_bands(phot: PhotometryTool, bands: list[str],
     return hdus, ''.join(available_bands)
 
 def _generate_stack_and_plot(se: SourceEntry, hdus: list[fits.ImageHDU], stack_name: str, title_prefix: str,
-                                save_path: str, cutout_size: u.Quantity,
+                                image_centre: SkyCoord, save_path: str, cutout_size: u.Quantity,
                                 ignored_filepaths: set[str], **kwargs):
     wcs_stack, shape_stack = mosaicking.find_optimal_celestial_wcs(hdus)
     data_stacked, _ = mosaicking.reproject_and_coadd(hdus, wcs_stack, shape_out=shape_stack, reproject_function=reproject_interp)
 
-    cutout = nddata_utils.Cutout2D(data_stacked, se.host_coord, cutout_size, wcs=wcs_stack)
+    if image_centre is None:
+        image_centre = se.host_coord
+    cutout = nddata_utils.Cutout2D(data_stacked, image_centre, cutout_size, wcs=wcs_stack)
     
     fig, ax = plt.subplots(figsize=(5, 4), subplot_kw={'projection': cutout.wcs})
     
@@ -180,7 +188,7 @@ def _generate_stack_and_plot(se: SourceEntry, hdus: list[fits.ImageHDU], stack_n
     for radio_path in radio_paths:
         if not any([fp in radio_path for fp in ignored_filepaths]):
             try:
-                if skycoord_in_image(radio_path, se.host_coord):
+                if skycoord_in_image(radio_path, image_centre):
                     with fits.open(radio_path) as radio_hdul:
                         if not validate_image(get_image_hdu(radio_hdul), min_fill_factor=0.08):
                             print(f'[DEBUG] {radio_path} could not be validated.')
@@ -212,7 +220,7 @@ def _generate_stack_and_plot(se: SourceEntry, hdus: list[fits.ImageHDU], stack_n
                 radio_data = radio_data[0,...]
 
             try:
-                radio_cutout = nddata_utils.Cutout2D(np.squeeze(radio_data), se.host_coord, cutout_size, wcs=radio_wcs)
+                radio_cutout = nddata_utils.Cutout2D(np.squeeze(radio_data), image_centre, cutout_size, wcs=radio_wcs)
             except nddata_utils.NoOverlapError as e:
                 print(f'[WARNING] {radio_path} does not overlap with the cutout region, skipping overlay.')
                 continue
@@ -379,8 +387,21 @@ def plot_multiwl_stamps(phot: PhotometryTool, cutout_size: u.Quantity=10*u.arcse
                     bbox=dict(boxstyle="round", ec='white', fc='black'), transform=ax.transAxes)
         
         overlay_aperture(ax=ax, ap_pos=summary['skycoord'], ap_diameter=kwargs.get('ap_diameter', 2*u.arcsec), color='red', lw=1.5)
-        
-        ax.plot(*stamp.wcs.world_to_pixel(summary['radio_coord']), marker='X', mfc='yellow', mec='black', ms=8, mew=0.7,
+
+        # Test if radio coord is in stamp, only then add the marker.
+        footprint = stamp.wcs.calc_footprint()  # [(ra, dec), ...]
+        sky = SkyCoord(
+            footprint[:, 0] * u.deg,
+            footprint[:, 1] * u.deg,
+            frame=wcs_to_celestial_frame(stamp.wcs)
+        )
+        ra = sky.ra.wrap_at(180 * u.deg).deg
+        dec = sky.dec.deg
+        poly = Polygon(np.column_stack([ra, dec]))
+        p = Point(summary['radio_coord'].ra.wrap_at(180 * u.deg).deg, summary['radio_coord'].dec.deg)
+
+        if poly.contains(p) or poly.touches(p):
+            ax.plot(*stamp.wcs.world_to_pixel(summary['radio_coord']), marker='X', mfc='yellow', mec='black', ms=8, mew=0.7,
                 transform=ax.get_transform(stamp.wcs))
 
         ax.set_title(rf"{summary['origin']} ${summary['band']}$, $\lambda_c$={summary['wavelength']}", fontsize='large')
