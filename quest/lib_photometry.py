@@ -1,5 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import pickle
 from astropy.io import fits
 import photutils as photutils
 from photutils import aperture
@@ -22,10 +23,25 @@ class PhotometryTool:
     Optionally also provide output_fig_directory: str='./relative/path/to/figures' to control
     where (debug) figures are saved. Default is './figures'.
     """
-    def __init__(self, source_entry: SourceEntry, output_fig_dir: str='./figures'):
-        self.source = source_entry
+    def __init__(self, source_entry: SourceEntry=None, output_fig_dir: str='./figures'):
+        # TODO: Sort out empty SourceEntry init later
+        self.source = source_entry if source_entry is not None else SourceEntry('dummy','dummy',SkyCoord(0,0,unit='deg'))
         self.photometry_data = {}
         self.output_fig_dir = output_fig_dir
+
+    def save_to_file(self, filename: str):
+        with open(filename, 'wb') as f:
+            pickle.dump(self, f)
+        print(f"Saved photometry data for {self.source.source_name} to {filename}.")
+
+    def load_from_file(self, filename: str):
+        with open(filename, 'rb') as f:
+            data = pickle.load(f)
+        self.__dict__.update(data.__dict__)
+        # self.source = loaded.source
+        # self.photometry_data = loaded.photometry_data
+        # self.output_fig_dir = loaded.output_fig_dir
+        print(f"Loaded photometry data for {self.source.source_name} from {filename}.")
 
     def perform_photometry(self, ap_diameter: u.Quantity=2*u.arcsec, n_rand_aps: int=1000, ap_max_dist: u.Quantity=60*u.arcsec,
                            keep_negative: bool=True, rand_aper_flux_sigma_clip: float=10,

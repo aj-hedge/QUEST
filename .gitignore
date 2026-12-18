@@ -33,3 +33,12 @@ external/[^_]*.py
 
 # Any astronomical images kept in demo during testing
 *.fits
+
+# Non-prod demos/lists/DBs
+full_demo.db
+pretty_sources.lis
+Demo_all-in-one.ipynb
+
+# vscode and development files
+.vscode/
+CLAUDE.md
